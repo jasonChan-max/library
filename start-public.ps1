@@ -115,7 +115,14 @@ for ($i = 0; $i -lt 40; $i++) {
 }
 
 if (-not $url) {
-  Get-Content $cfErr -ErrorAction SilentlyContinue | Select-Object -Last 10
+  # 隧道没起来：把已经启动的 Hub 也停掉，避免留下孤儿进程占着端口。
+  Stop-Process -Id $hub.Id -Force -ErrorAction SilentlyContinue
+  Stop-Process -Id $tunnel.Id -Force -ErrorAction SilentlyContinue
+  $tail = Get-Content $cfErr -ErrorAction SilentlyContinue | Select-Object -Last 10
+  $tail
+  if ($tail -match '429') {
+    throw 'Cloudflare 临时隧道被限流（429）：无账号的 quick tunnel 有速率限制，等几分钟再试，或改用固定隧道。'
+  }
   throw '40 秒內沒有拿到隧道地址，請看 cloudflared.err.log。'
 }
 

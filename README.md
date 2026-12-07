@@ -57,10 +57,16 @@ seats.example.org {
 
 1. 下载 `cloudflared.exe`（Windows amd64），放到 `D:\20744\cloudflared\cloudflared.exe`（或项目根目录）。
 2. 复制 `public.env.example` 为 `public.env`，填入管理员密码（`public.env` 已被 git 忽略）。
-3. 在项目根目录运行：
+3. 在项目根目录运行（双击 `start-public.bat` 也可以；直接双击 `.ps1` 会被系统执行策略拦住）：
 
 ```powershell
-.\start-public.ps1
+.\start-public.bat
+```
+
+如果习惯用 PowerShell 窗口，下面这行在任何执行策略下都能跑：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\start-public.ps1
 ```
 
 脚本会打印两个地址（每次重启都会变）：
@@ -79,6 +85,7 @@ seats.example.org {
 - 运行 Hub 的电脑必须保持开机、不睡眠，否则公网打不开。
 - 管理员认证由 `ADMIN_PASS` 控制：不填就不设密码（只适合比赛/本地演示）。设置后，`/` 和 `/api/*` 需要密码，`/visit` 与 `/api/health` 保持公开；管理页的 WebSocket 靠登录后下发的 cookie 通过校验。
 - 免费临时隧道没有固定地址、没有可用性保证。要长期稳定的地址，需要 Cloudflare 账号 + 一个域名，换成 named tunnel（配置方式见 Cloudflare 文档），或继续用第 3 节的 Caddy 反向代理方案。
+- 免费 quick tunnel 有速率限制：短时间内反复启动/停止，Cloudflare 会返回 429 并拒绝新建隧道。遇到就等大约 1 小时再试，不要连续重跑。
 - 访客页也可以用第 3 节那套 Apps Script 方案（约 15 秒延迟），两者取其一即可。
 
 ## 验证
