@@ -126,6 +126,13 @@ const {
 // ---------------------------------------------------------------------------
 const PORT = Number(process.env.PORT) || DEFAULT_PORT;
 const HUB_HOST = process.env.HUB_HOST;
+// 管理员认证：ADMIN_PASS 为空 = 关闭认证（本地/比赛演示默认）。公开部署时必须设置。
+const ADMIN_USER = process.env.ADMIN_USER || 'admin';
+const ADMIN_PASS = process.env.ADMIN_PASS || '';
+// 认证成功后下发的 cookie，供浏览器 WebSocket 握手复用（WS 不能自定义 header）。
+const ADMIN_COOKIE = ADMIN_PASS
+  ? 'seat_admin=' + crypto.createHash('sha256').update(ADMIN_PASS + '|smart-seat').digest('hex').slice(0, 32)
+  : '';
 const SERVER_DIR = __dirname;
 const DASHBOARD_DIR = path.resolve(SERVER_DIR, '../dashboard');
 const CONFIG_PATH = path.join(SERVER_DIR, 'config.json');
@@ -194,6 +201,37 @@ function applyCors(res) {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Access-Control-Max-Age', '86400');
+}
+
+// ---------------------------------------------------------------------------
+// 管理员认证（HTTP Basic Auth + cookie）
+// ---------------------------------------------------------------------------
+// 为什么还要发 cookie：浏览器 WebSocket 握手不能自定义 header，
+// 同源 WS 一般会带 cookie；Authorization 是否随 WS 握手发送各浏览器不一致。
+// 所以认证成功后下发 cookie，WS 层同时接受两者，不依赖某一种浏览器行为。
+function adminAuthEnabled() {
+  return Boolean(ADMIN_PASS);
+}
+
+function checkAdminAuth(req) {
+  if (!adminAuthEnabled()) return true;
+  const header = req.headers.authorization || '';
+  const m = /^Basic\s+([A-Za-z0-9+/=]+)$/i.exec(header);
+  if (m) {
+    let decoded = '';
+    try { decoded = Buffer.from(m[1], 'base64').toString('utf8'); } catch (_) { decoded = ''; }
+    const i = decoded.indexOf(':');
+    if (i >= 0 && decoded.slice(0, i) === ADMIN_USER && decoded.slice(i + 1) === ADMIN_PASS) {
+      return true;
+    }
+  }
+  const cookies = (req.headers.cookie || '').split(';').map((s) => s.trim());
+  return cookies.includes(ADMIN_COOKIE);
+}
+
+function denyAdminAuth(req, res) {
+  res.setHeader('WWW-Authenticate', 'Basic realm="Smart Seat Admin", charset="UTF-8"');
+  return sendJson(req, res, 401, { ok: false, error: '需要管理员密码', serverNow: Date.now() });
 }
 
 function sendJson(req, res, status, obj) {
@@ -936,6 +974,12 @@ function onConnection(ws, req) {
   const urlRole = parsed.searchParams.get('role');
   const urlId = parsed.searchParams.get('id');
   const role = (urlRole === ROLE.DEVICE || urlRole === ROLE.DASHBOARD) ? urlRole : ROLE.DASHBOARD;
+  // 管理连接必须带密码；设备连接不认证（ESP32 没有输入密码的界面）。
+  if (role === ROLE.DASHBOARD && !checkAdminAuth(req)) {
+    log('warn', `WS 拒绝未授权管理连接 ip=${clientIp(req)}`);
+    try { ws.close(1008, 'unauthorized'); } catch (_) { /* 已断开 */ }
+    return;
+  }
   // URL 未带 id 时用 crypto 生成短唯一 id，保证 clients 记录可区分。
   const clientId = (urlId && urlId.trim())
     ? urlId.trim()
@@ -1167,6 +1211,12 @@ async function handleHttp(req, res) {
   }
 
   if (visitor.handles(pathname)) return visitor.route(req, res, pathname, seats);
+  // /api/health 公开，便于隧道/监控探活；其余全部是管理入口，需要密码。
+  if (pathname === '/api/health' && req.method === 'GET') return handleApi(req, res, pathname);
+  if (!checkAdminAuth(req)) return denyAdminAuth(req, res);
+  if (ADMIN_COOKIE) {
+    res.setHeader('Set-Cookie', ADMIN_COOKIE + '; Path=/; Max-Age=86400; SameSite=Lax');
+  }
   if (pathname.startsWith('/api/')) return handleApi(req, res, pathname);
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return sendJson(req, res, 405, { ok: false, error: 'Method Not Allowed' });
