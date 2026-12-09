@@ -5,3 +5,6 @@ node_modules/
 *.hex
 .env
 .env.*
+public.env
+.public-state/
+public-url.txt
