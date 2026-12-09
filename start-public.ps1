@@ -1,4 +1,4 @@
-# start-public.ps1 — 啟動館內 Hub，並開一條 Cloudflare 臨時隧道（quick tunnel）
+﻿# start-public.ps1 — 啟動館內 Hub，並開一條 Cloudflare 臨時隧道（quick tunnel）
 #
 # 用法：
 #   .\start-public.ps1

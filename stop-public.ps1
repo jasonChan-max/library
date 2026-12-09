@@ -1,4 +1,4 @@
-# stop-public.ps1 — 停掉 start-public.ps1 啟動的 Hub 與隧道
+﻿# stop-public.ps1 — 停掉 start-public.ps1 啟動的 Hub 與隧道
 $ErrorActionPreference = 'Continue'
 $root = $PSScriptRoot
 $pidFile = Join-Path $root '.public-state\pids.json'
