@@ -126,16 +126,20 @@ const {
 // ---------------------------------------------------------------------------
 const PORT = Number(process.env.PORT) || DEFAULT_PORT;
 const HUB_HOST = process.env.HUB_HOST;
-// 管理员认证：ADMIN_PASS 为空 = 关闭认证（本地/比赛演示默认）。公开部署时必须设置。
+// 管理员认证：ADMIN_PASS 为空 = 关闭认证（本机默认）。公网暴露 8080 且未挂 Access 时建议设置。
 const ADMIN_USER = process.env.ADMIN_USER || 'admin';
 const ADMIN_PASS = process.env.ADMIN_PASS || '';
-// 认证成功后下发的 cookie，供浏览器 WebSocket 握手复用（WS 不能自定义 header）。
 const ADMIN_COOKIE = ADMIN_PASS
   ? 'seat_admin=' + crypto.createHash('sha256').update(ADMIN_PASS + '|smart-seat').digest('hex').slice(0, 32)
   : '';
 const SERVER_DIR = __dirname;
 const DASHBOARD_DIR = path.resolve(SERVER_DIR, '../dashboard');
 const CONFIG_PATH = path.join(SERVER_DIR, 'config.json');
+
+// 已知非预置座位的显式分区映射，其余未知座位保持「自助接入」
+const SEAT_ZONE_OVERRIDES = Object.freeze({
+  B01: 'Zone B · 中岛',
+});
 
 const TICK_MS = TIMING.TICK_MS;                 // 250ms，来自协议，不自行改写
 const EXTEND_MS = TIMING.EXTEND_MS;             // 5 分钟
@@ -204,11 +208,8 @@ function applyCors(res) {
 }
 
 // ---------------------------------------------------------------------------
-// 管理员认证（HTTP Basic Auth + cookie）
+// 可选管理员认证（仅在设置 ADMIN_PASS 时启用；默认不启用）
 // ---------------------------------------------------------------------------
-// 为什么还要发 cookie：浏览器 WebSocket 握手不能自定义 header，
-// 同源 WS 一般会带 cookie；Authorization 是否随 WS 握手发送各浏览器不一致。
-// 所以认证成功后下发 cookie，WS 层同时接受两者，不依赖某一种浏览器行为。
 function adminAuthEnabled() {
   return Boolean(ADMIN_PASS);
 }
@@ -786,7 +787,13 @@ function isDuplicate(seat, seq) {
 // WS 消息处理
 // ---------------------------------------------------------------------------
 function handleHello(ws, info, msg) {
-  // URL 上的 role 是初值，hello 携带的 role/clientId 更权威，允许修正。
+  // URL 上的 role 是初值，hello 携带的 role/clientId 更权威，允许修正；
+  // 若开启管理员认证，未认证连接不允许把角色提升为 dashboard。
+  if (msg.role === ROLE.DASHBOARD && adminAuthEnabled() && !info.authed) {
+    sendError(ws, 'FORBIDDEN', '未授权的管理连接');
+    try { ws.close(1008, 'unauthorized'); } catch (_) { /* 已断开 */ }
+    return;
+  }
   if (msg.role === ROLE.DEVICE || msg.role === ROLE.DASHBOARD) info.role = msg.role;
   if (msg.clientId !== null && msg.clientId !== undefined && String(msg.clientId).trim() !== '') {
     info.clientId = String(msg.clientId);
@@ -804,9 +811,10 @@ function handleHello(ws, info, msg) {
 
   let seat = seats.get(seatId);
   if (!seat) {
-    seat = createSeat({ seatId, label: labelFromSeatId(seatId), zone: '自助接入', seen: true });
+    const zone = SEAT_ZONE_OVERRIDES[seatId] || '自助接入';
+    seat = createSeat({ seatId, label: labelFromSeatId(seatId), zone, seen: true });
     seats.set(seatId, seat);
-    log('info', `自动创建座位 ${seatId}（设备首次接入）`);
+    log('info', `自动创建座位 ${seatId}（设备首次接入，分区：${zone}）`);
   } else {
     // 复用预置座位：只更新设备元数据并标记 seen，绝不重置 status / away 字段。
     seat.seen = true;
@@ -974,8 +982,8 @@ function onConnection(ws, req) {
   const urlRole = parsed.searchParams.get('role');
   const urlId = parsed.searchParams.get('id');
   const role = (urlRole === ROLE.DEVICE || urlRole === ROLE.DASHBOARD) ? urlRole : ROLE.DASHBOARD;
-  // 管理连接必须带密码；设备连接不认证（ESP32 没有输入密码的界面）。
-  if (role === ROLE.DASHBOARD && !checkAdminAuth(req)) {
+  const authed = checkAdminAuth(req);
+  if (role === ROLE.DASHBOARD && !authed) {
     log('warn', `WS 拒绝未授权管理连接 ip=${clientIp(req)}`);
     try { ws.close(1008, 'unauthorized'); } catch (_) { /* 已断开 */ }
     return;
@@ -988,6 +996,7 @@ function onConnection(ws, req) {
   const info = {
     ws,
     role,
+    authed,
     clientId,
     seatId: null,
     lastPing: Date.now(),
@@ -1211,7 +1220,6 @@ async function handleHttp(req, res) {
   }
 
   if (visitor.handles(pathname)) return visitor.route(req, res, pathname, seats);
-  // /api/health 公开，便于隧道/监控探活；其余全部是管理入口，需要密码。
   if (pathname === '/api/health' && req.method === 'GET') return handleApi(req, res, pathname);
   if (!checkAdminAuth(req)) return denyAdminAuth(req, res);
   if (ADMIN_COOKIE) {
@@ -1256,12 +1264,12 @@ function printBanner() {
   // eslint-disable-next-line no-console
   console.log('\n' + art.join('\n') + '\n');
   log('info', `协议 PROTOCOL_VERSION=${PROTOCOL_VERSION} | S2C=${S2C.join(',')} | 运行时 ${process.version}`);
-  log('info', `Hub 绑定 ${HUB_HOST || '所有接口'}:${PORT} | 管理员入口 / | 访客入口 /visit`);
+  log('info', `Hub 绑定 ${HUB_HOST || '所有接口'}:${PORT} | 管理员入口 / | 访客入口 /visit | 管理员认证: ${adminAuthEnabled() ? '已开启' : '未开启'}`);
   log('info', `WebSocket: ws://0.0.0.0:${PORT}${WS_PATH}?role=device|dashboard&id=<clientId>`);
   const ips = lanIps();
-  if (!HUB_HOST && ips.length) {
+  if ((!HUB_HOST || HUB_HOST === '0.0.0.0') && ips.length) {
     log('info', `局域网 IP: ${ips.map((ip) => `http://${ip}:${PORT}/`).join('   ')}`);
-  } else if (!HUB_HOST) {
+  } else if (!HUB_HOST || HUB_HOST === '0.0.0.0') {
     log('warn', '未检测到非回环 IPv4 地址，仅可通过 localhost 访问');
   }
   log('info', `预置座位 ${seats.size} 个 | 告警上限 ${MAX_ALERTS} 条 | tick ${TICK_MS}ms | 心跳扫描 ${HEARTBEAT_SWEEP_MS}ms`);
